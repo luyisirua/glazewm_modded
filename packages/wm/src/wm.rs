@@ -785,6 +785,10 @@ impl WindowManager {
     config: &mut UserConfig,
     ipc_server: &mut IpcServer,
   ) {
+    let _ = self
+      .state
+      .dispatcher
+      .dispatch_sync(wm_platform::clear_stack_overlays);
     self.state.emit_event(WmEvent::ApplicationExiting);
 
     // Ensure that the WM is unpaused, otherwise, shutdown commands won't

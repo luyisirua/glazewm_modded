@@ -44,6 +44,9 @@ pub fn focus_in_direction(
   if let Some(focus_target) = focus_target {
     set_focused_descendant(&focus_target, None);
     state.pending_sync.queue_focus_change().queue_cursor_jump();
+    if let Some(workspace) = focus_target.workspace() {
+      state.pending_sync.queue_container_to_redraw(workspace);
+    }
   }
 
   Ok(())
