@@ -13,6 +13,7 @@ pub struct ParsedConfig {
   pub gaps: GapsConfig,
   pub general: GeneralConfig,
   pub keybindings: Vec<KeybindingConfig>,
+  pub layout: CascadeLayoutConfig,
   pub window_behavior: WindowBehaviorConfig,
   pub window_effects: WindowEffectsConfig,
   pub window_rules: Vec<WindowRuleConfig>,
@@ -40,8 +41,15 @@ pub struct GapsConfig {
   /// Whether to scale the gaps with the DPI of the monitor.
   pub scale_with_dpi: bool,
 
-  /// Gap between adjacent windows.
+  /// Gap between adjacent windows (fallback for horizontal/vertical gaps).
   pub inner_gap: LengthValue,
+
+  /// Horizontal gap between adjacent windows. Falls back to `inner_gap`.
+  pub horizontal_gap: Option<LengthValue>,
+
+  /// Vertical gap between vertically stacked windows (e.g. half-slot fixed-size pairs).
+  /// Falls back to `inner_gap`.
+  pub vertical_gap: Option<LengthValue>,
 
   /// Gap between windows and the screen edge.
   pub outer_gap: RectDelta,
@@ -56,6 +64,8 @@ impl Default for GapsConfig {
     GapsConfig {
       scale_with_dpi: true,
       inner_gap: LengthValue::from_px(0),
+      horizontal_gap: None,
+      vertical_gap: None,
       outer_gap: RectDelta::new(
         LengthValue::from_px(0),
         LengthValue::from_px(0),
@@ -63,6 +73,63 @@ impl Default for GapsConfig {
         LengthValue::from_px(0),
       ),
       single_window_outer_gap: None,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StackDirection {
+  #[default]
+  TopRight,
+  TopLeft,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default, rename_all(serialize = "camelCase"))]
+pub struct CascadeLayoutConfig {
+  /// Whether to enable the 3-column cascading stack layout.
+  pub enabled: bool,
+
+  /// Maximum number of horizontal columns (default: 3).
+  pub max_columns: usize,
+
+  /// Maximum number of visible stacked layers per column (default: 3).
+  pub max_stack_layers: usize,
+
+  /// Direction in which stacked background windows peek out (`top_right` or `top_left`).
+  pub stack_direction: StackDirection,
+
+  /// Horizontal peek offset in pixels per stack layer (default: 18).
+  pub stack_offset_x: i32,
+
+  /// Vertical peek offset in pixels per stack layer (default: 18).
+  pub stack_offset_y: i32,
+
+  /// Whether to render drop shadows for stacked windows (default: true).
+  pub stack_shadow_enabled: bool,
+
+  /// Whether to show a `+N` badge at the top-left of a column when more than
+  /// `max_stack_layers` windows are stacked in it (default: true).
+  pub overflow_badge_enabled: bool,
+
+  /// Whether to manage fixed-size / non-resizable windows in 1/3 slots
+  /// (half-slot pairing if smaller than half a 1/3 slot, full slot otherwise).
+  pub manage_fixed_size_windows: bool,
+}
+
+impl Default for CascadeLayoutConfig {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      max_columns: 3,
+      max_stack_layers: 3,
+      stack_direction: StackDirection::TopRight,
+      stack_offset_x: 18,
+      stack_offset_y: 18,
+      stack_shadow_enabled: true,
+      overflow_badge_enabled: true,
+      manage_fixed_size_windows: true,
     }
   }
 }

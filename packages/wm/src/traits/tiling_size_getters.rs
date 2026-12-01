@@ -31,13 +31,18 @@ pub trait TilingSizeGetters: CommonGetters {
       1.
     };
 
+    let horizontal_gap = gaps_config
+      .horizontal_gap
+      .as_ref()
+      .unwrap_or(&gaps_config.inner_gap);
+    let vertical_gap = gaps_config
+      .vertical_gap
+      .as_ref()
+      .unwrap_or(&gaps_config.inner_gap);
+
     Ok((
-      gaps_config
-        .inner_gap
-        .to_px(monitor_rect.height(), Some(scale_factor)),
-      gaps_config
-        .inner_gap
-        .to_px(monitor_rect.width(), Some(scale_factor)),
+      horizontal_gap.to_px(monitor_rect.width(), Some(scale_factor)),
+      vertical_gap.to_px(monitor_rect.height(), Some(scale_factor)),
     ))
   }
 

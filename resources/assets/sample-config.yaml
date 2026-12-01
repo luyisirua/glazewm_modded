@@ -44,15 +44,41 @@ gaps:
   # Whether to scale the gaps with the DPI of the monitor.
   scale_with_dpi: true
 
-  # Gap between adjacent windows.
+  # Gap between adjacent windows (default fallback).
   inner_gap: '20px'
 
-  # Gap between windows and the screen edge.
+  # Horizontal gap between adjacent columns (窗口左右相互间距，留空则使用 inner_gap).
+  horizontal_gap: '20px'
+
+  # Vertical gap between vertically paired half-slot windows (窗口上下间距，留空则使用 inner_gap).
+  vertical_gap: '20px'
+
+  # Gap between windows and the screen edge (屏幕上下左右外边距).
   outer_gap:
     top: '60px'
     right: '20px'
     bottom: '20px'
     left: '20px'
+
+layout:
+  # 启用横向最多3列、每列最多3层层叠布局
+  enabled: true
+  # 横向最大列数（默认 3）
+  max_columns: 3
+  # 每列最多可见层叠层数（默认 3，3列x3层=最多显示9个窗口）
+  max_stack_layers: 3
+  # 层叠窗口露边方向：'top_right'（右上方）或 'top_left'（左上方）
+  stack_direction: 'top_right'
+  # 每层层叠露出的水平像素偏移
+  stack_offset_x: 18
+  # 每层层叠露出的垂直像素偏移
+  stack_offset_y: 18
+  # 是否为层叠窗口启用阴影效果
+  stack_shadow_enabled: true
+  # 超过3层时是否在左上角显示 +1/+2 等溢出角标
+  overflow_badge_enabled: true
+  # 是否将固定大小/不可调整大小的窗口纳入1/3槽位智能分配（小于一半占半格，凑两个满一格；大于一半占整格）
+  manage_fixed_size_windows: true
 
 window_effects:
   # Visual effects to apply to the focused window.
