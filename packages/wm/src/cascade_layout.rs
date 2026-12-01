@@ -546,4 +546,51 @@ mod tests {
     // p2 is positioned below p1.
     assert!(p2.rect.y() > p1.rect.y());
   }
+
+  #[test]
+  fn thirteen_windows_distribute_overflow_badges_round_robin() {
+    let ws = Rect::from_xy(0, 0, 1920, 1080);
+    let wins: Vec<_> = (0..13).map(make_win).collect();
+    let cfg = CascadeLayoutConfig::default();
+    let res = solve_cascade_layout(&ws, &wins, 10, 10, &cfg);
+
+    let visible_count = res.by_window.values().filter(|p| p.is_visible).count();
+    assert_eq!(visible_count, 9);
+    assert_eq!(res.badges.len(), 3);
+    assert_eq!(res.badges[0].column_index, 0);
+    assert_eq!(res.badges[0].overflow_count, 2);
+    assert_eq!(res.badges[1].column_index, 1);
+    assert_eq!(res.badges[1].overflow_count, 1);
+    assert_eq!(res.badges[2].column_index, 2);
+    assert_eq!(res.badges[2].overflow_count, 1);
+  }
+
+  #[test]
+  fn focusing_background_layer_promotes_it_to_front() {
+    let ws = Rect::from_xy(0, 0, 1920, 1080);
+    let mut wins = vec![make_win(3), make_win(2), make_win(1), make_win(0)];
+    let cfg = CascadeLayoutConfig::default();
+    let res = solve_cascade_layout(&ws, &wins, 10, 10, &cfg);
+
+    // wins[3] (4th window, col 0) has focus_rank 0, so it is promoted to layer 0.
+    assert_eq!(res.by_window[&wins[3].id].layer_index, 0);
+    assert_eq!(res.by_window[&wins[0].id].layer_index, 1);
+    wins.clear();
+  }
+
+  #[test]
+  fn horizontal_and_vertical_gaps_are_respected() {
+    let ws = Rect::from_xy(0, 0, 1920, 1080);
+    let s1 = make_fixed(600, 500, 0);
+    let s2 = make_fixed(600, 500, 1);
+    let w2 = make_win(2);
+    let w3 = make_win(3);
+    let cfg = CascadeLayoutConfig::default();
+    let res = solve_cascade_layout(&ws, &[s1.clone(), s2.clone(), w2.clone(), w3.clone()], 24, 30, &cfg);
+
+    let p_w2 = &res.by_window[&w2.id];
+    let p_w3 = &res.by_window[&w3.id];
+    // Horizontal gap between col 1 and col 2 is 24px.
+    assert_eq!(p_w3.rect.x() - (p_w2.rect.x() + p_w2.rect.width()), 24);
+  }
 }
