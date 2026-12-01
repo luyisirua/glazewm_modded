@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use anyhow::Context;
+use uuid::Uuid;
 #[cfg(target_os = "windows")]
 use wm_common::WindowEffectConfig;
 use wm_common::{
@@ -9,9 +12,16 @@ use wm_common::{
 use wm_platform::NativeWindowWindowsExt;
 #[cfg(target_os = "windows")]
 use wm_platform::{CornerStyle, OpacityValue};
-use wm_platform::{Rect, WindowZOrder};
+use wm_platform::{
+  clear_stack_overlays, sync_stack_overlays, Rect, StackBadgeSpec,
+  StackShadowSpec, WindowZOrder,
+};
 
 use crate::{
+  cascade_layout::{
+    compute_workspace_cascade_layout, WindowPlacement,
+    WorkspaceCascadeLayout,
+  },
   models::{Container, WindowContainer},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
@@ -179,6 +189,20 @@ fn redraw_containers(
   let windows_to_bring_to_front =
     windows_to_bring_to_front(focused_container, state)?;
 
+  // Precompute cascade layouts for all workspaces when cascade layout is
+  // enabled.
+  let mut cascade_by_workspace: HashMap<Uuid, WorkspaceCascadeLayout> =
+    HashMap::new();
+  if config.value.layout.enabled {
+    for workspace in state.workspaces() {
+      if let Ok(layout) =
+        compute_workspace_cascade_layout(&workspace, config)
+      {
+        cascade_by_workspace.insert(workspace.id(), layout);
+      }
+    }
+  }
+
   let windows_to_update = {
     let mut windows = windows_to_redraw
       .iter()
@@ -191,14 +215,27 @@ fn redraw_containers(
       .descendant_focus_order()
       .collect::<Vec<_>>();
 
-    // Sort the windows to update by their focus order. The most recently
-    // focused window will be updated first.
-    // TODO: To reduce flicker, redraw windows that will be shown first,
-    // then redraw the ones to be hidden last.
+    // Sort the windows to update.
+    // When cascade layout is enabled, order tiling windows by their layer
+    // index (frontmost layer 0 first so `.rev()` below draws back-to-front:
+    // layer 2 -> layer 1 -> layer 0), preserving focus order as tiebreaker.
     windows.sort_by_key(|window| {
-      descendant_focus_order
+      let focus_pos = descendant_focus_order
         .iter()
         .position(|order| order.id() == window.id())
+        .unwrap_or(usize::MAX);
+
+      if config.value.layout.enabled && window.state() == WindowState::Tiling
+      {
+        let layer = window
+          .workspace()
+          .and_then(|ws| cascade_by_workspace.get(&ws.id()))
+          .and_then(|layout| layout.by_window.get(&window.id()))
+          .map_or(usize::MAX, |p| p.layer_index);
+        (layer, focus_pos)
+      } else {
+        (0, focus_pos)
+      }
     });
 
     windows
@@ -212,6 +249,17 @@ fn redraw_containers(
 
     let workspace =
       window.workspace().context("Window has no workspace.")?;
+
+    let cascade_placement: Option<&WindowPlacement> =
+      if config.value.layout.enabled
+        && window.state() == WindowState::Tiling
+      {
+        cascade_by_workspace
+          .get(&workspace.id())
+          .and_then(|layout| layout.by_window.get(&window.id()))
+      } else {
+        None
+      };
 
     let monitor = window.monitor().context("No monitor.")?;
     let hide_corner = monitors_by_hide_corner
@@ -227,6 +275,12 @@ fn redraw_containers(
       }
       WindowState::Fullscreen(config) if config.shown_on_top => {
         WindowZOrder::TopMost
+      }
+      // In cascade layout mode, we draw back-to-front (layer 2 -> 1 -> 0)
+      // using `WindowZOrder::Normal` (`HWND_TOP`) so each front layer sits
+      // cleanly above the layers behind it.
+      WindowState::Tiling if cascade_placement.is_some() => {
+        WindowZOrder::Normal
       }
       _ if should_bring_to_front => {
         let focused_descendant = workspace
@@ -266,28 +320,36 @@ fn redraw_containers(
       continue;
     }
 
+    // A window is visible only if its workspace is displayed AND (in
+    // cascade mode) it is within the visible stack layers.
+    let should_show = workspace.is_displayed()
+      && cascade_placement.map_or(true, |p| p.is_visible);
+
     // Transition display state depending on whether window will be
     // shown or hidden.
-    window.set_display_state(
-      match (window.display_state(), workspace.is_displayed()) {
-        (DisplayState::Hidden | DisplayState::Hiding, true) => {
-          DisplayState::Showing
-        }
-        (DisplayState::Shown | DisplayState::Showing, false) => {
-          DisplayState::Hiding
-        }
-        _ => window.display_state(),
-      },
-    );
+    window.set_display_state(match (window.display_state(), should_show) {
+      (DisplayState::Hidden | DisplayState::Hiding, true) => {
+        DisplayState::Showing
+      }
+      (DisplayState::Shown | DisplayState::Showing, false) => {
+        DisplayState::Hiding
+      }
+      _ => window.display_state(),
+    });
 
     let is_visible = matches!(
       window.display_state(),
       DisplayState::Showing | DisplayState::Shown
     );
 
-    if let Err(err) =
-      reposition_window(window, *hide_corner, &z_order, is_visible, config)
-    {
+    if let Err(err) = reposition_window(
+      window,
+      *hide_corner,
+      &z_order,
+      is_visible,
+      cascade_placement,
+      config,
+    ) {
       tracing::warn!("Failed to set window position: {}", err);
     }
 
@@ -332,7 +394,68 @@ fn redraw_containers(
     }
   }
 
+  // Synchronize Windows drop-shadow and `+N` overflow badge overlays on
+  // the UI thread.
+  sync_cascade_overlays(state, &cascade_by_workspace, config);
+
   Ok(())
+}
+
+fn sync_cascade_overlays(
+  state: &WmState,
+  cascade_by_workspace: &HashMap<Uuid, WorkspaceCascadeLayout>,
+  config: &UserConfig,
+) {
+  if !config.value.layout.enabled {
+    let _ = state.dispatcher.dispatch_sync(clear_stack_overlays);
+    return;
+  }
+
+  let mut badges = Vec::new();
+  let mut shadows = Vec::new();
+
+  for workspace in state.workspaces() {
+    if !workspace.is_displayed() {
+      continue;
+    }
+
+    let Some(layout) = cascade_by_workspace.get(&workspace.id()) else {
+      continue;
+    };
+
+    // Map window UUID -> native WindowId for overlay z-ordering.
+    let id_to_native: HashMap<Uuid, wm_platform::WindowId> = workspace
+      .descendants()
+      .filter_map(|c| c.as_window_container().ok())
+      .map(|w| (w.id(), w.native().id()))
+      .collect();
+
+    for placement in &layout.ordered_placements {
+      if placement.needs_shadow {
+        if let Some(&native_id) = id_to_native.get(&placement.window_id) {
+          shadows.push(StackShadowSpec {
+            rect: placement.rect.clone(),
+            target_window: native_id,
+          });
+        }
+      }
+    }
+
+    for badge in &layout.badges {
+      if let Some(&native_id) = id_to_native.get(&badge.anchor_window_id) {
+        badges.push(StackBadgeSpec {
+          x: badge.anchor_rect.x(),
+          y: badge.anchor_rect.y(),
+          count: badge.overflow_count,
+          anchor_window: native_id,
+        });
+      }
+    }
+  }
+
+  let _ = state
+    .dispatcher
+    .dispatch_sync(move || sync_stack_overlays(&badges, &shadows));
 }
 
 fn reposition_window(
@@ -342,11 +465,14 @@ fn reposition_window(
   #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
   z_order: &WindowZOrder,
   is_visible: bool,
+  cascade_placement: Option<&WindowPlacement>,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
-  let rect = window
-    .to_rect()?
-    .apply_delta(&window.total_border_delta()?, None);
+  let base_rect = match cascade_placement {
+    Some(placement) => placement.rect.clone(),
+    None => window.to_rect()?,
+  };
+  let rect = base_rect.apply_delta(&window.total_border_delta()?, None);
 
   // For `HideMethod::PlaceInCorner`, we need to reposition hidden windows
   // to the corner of the monitor.
@@ -394,7 +520,7 @@ fn reposition_window(
     {
       use wm_platform::{
         SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOCOPYBITS, SWP_NOSENDCHANGING, WS_MAXIMIZEBOX,
+        SWP_NOCOPYBITS, SWP_NOSENDCHANGING, SWP_NOSIZE, WS_MAXIMIZEBOX,
       };
 
       // Restore window if it's minimized/maximized and shouldn't be. This
@@ -444,6 +570,9 @@ fn reposition_window(
         }
         _ => {
           swp_flags |= SWP_FRAMECHANGED;
+          if cascade_placement.is_some_and(|p| p.is_fixed_size) {
+            swp_flags |= SWP_NOSIZE;
+          }
 
           window.native().set_window_pos(z_order, &rect, swp_flags)?;
 
