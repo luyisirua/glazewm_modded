@@ -97,7 +97,7 @@ pub fn handle_window_focused(
       .pending_sync
       .queue_workspace_to_reorder(workspace.clone());
     if config.value.layout.enabled {
-      state.pending_sync.queue_container_to_redraw(workspace.into());
+      state.pending_sync.queue_container_to_redraw(workspace);
     }
 
     // Broadcast the focus change event.
