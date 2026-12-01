@@ -14,6 +14,10 @@ pub fn toggle_tiling_direction(
   state: &mut WmState,
   config: &UserConfig,
 ) -> anyhow::Result<()> {
+  // Normal windows do not split vertically when cascade layout is enabled.
+  if config.value.layout.enabled {
+    return Ok(());
+  }
   let direction_container = match container {
     Container::TilingWindow(tiling_window) => {
       toggle_window_direction(tiling_window, config)

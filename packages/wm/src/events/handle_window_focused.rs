@@ -93,7 +93,12 @@ pub fn handle_window_focused(
     )?;
 
     state.is_focus_synced = true;
-    state.pending_sync.queue_workspace_to_reorder(workspace);
+    state
+      .pending_sync
+      .queue_workspace_to_reorder(workspace.clone());
+    if config.value.layout.enabled {
+      state.pending_sync.queue_container_to_redraw(workspace.into());
+    }
 
     // Broadcast the focus change event.
     state.emit_event(WmEvent::FocusChanged {

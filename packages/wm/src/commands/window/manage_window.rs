@@ -72,9 +72,15 @@ pub fn manage_window(
     );
 
     // Sibling containers need to be redrawn if the window is tiling.
+    // In cascade layout mode, redraw the entire workspace so columns,
+    // stacked layers, and overflow badges stay in sync.
     state.pending_sync.queue_container_to_redraw(
       if window.state() == WindowState::Tiling {
-        window.parent().context("No parent.")?
+        if config.value.layout.enabled {
+          window.workspace().context("No workspace.")?.into()
+        } else {
+          window.parent().context("No parent.")?
+        }
       } else {
         window.into()
       },
@@ -173,7 +179,7 @@ fn create_window(
   // provided), otherwise, add as a sibling of the focused container.
   let (target_parent, target_index) = match target_parent {
     Some(parent) => (parent, 0),
-    None => insertion_target(&window_state, state)?,
+    None => insertion_target(&window_state, state, config)?,
   };
 
   let target_workspace =
@@ -298,8 +304,12 @@ fn window_state_to_create(
     ));
   }
 
-  // Initialize windows that can't be resized as floating.
-  if !native_properties.is_resizable {
+  // Initialize windows that can't be resized as floating, unless cascade
+  // layout is configured to manage fixed-size windows in 1/3 / half slots.
+  if !native_properties.is_resizable
+    && !(config.value.layout.enabled
+      && config.value.layout.manage_fixed_size_windows)
+  {
     return Ok(WindowState::Floating(
       config.value.window_behavior.state_defaults.floating.clone(),
     ));
@@ -313,21 +323,34 @@ fn window_state_to_create(
 /// Rules:
 /// - For non-tiling windows: Always append to the workspace.
 /// - For tiling windows:
-///   1. Try to insert after the focused tiling window if one exists.
-///   2. If a non-tiling window is focused, try to insert after the first
-///      tiling window found.
-///   3. If no tiling windows exist, append to the workspace.
+///   - In cascade layout mode: Append to the workspace in creation order so
+///     windows fill columns 1..3 and then stack behind column 1, 2, 3...
+///   - Otherwise:
+///     1. Try to insert after the focused tiling window if one exists.
+///     2. If a non-tiling window is focused, try to insert after the first
+///        tiling window found.
+///     3. If no tiling windows exist, append to the workspace.
 ///
 /// Returns tuple of (parent container, insertion index).
 fn insertion_target(
   window_state: &WindowState,
   state: &WmState,
+  config: &UserConfig,
 ) -> anyhow::Result<(Container, usize)> {
   let focused_container =
     state.focused_container().context("No focused container.")?;
 
   let focused_workspace =
     focused_container.workspace().context("No workspace.")?;
+
+  // In cascade layout mode, keep tiling windows flat under the workspace
+  // in insertion order so round-robin column stacking stays predictable.
+  if config.value.layout.enabled && *window_state == WindowState::Tiling {
+    return Ok((
+      focused_workspace.clone().into(),
+      focused_workspace.child_count(),
+    ));
+  }
 
   // For tiling windows, try to find a suitable tiling window to insert
   // next to.
