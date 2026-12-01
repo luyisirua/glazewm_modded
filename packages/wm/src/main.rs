@@ -34,6 +34,7 @@ use crate::{
   wm::WindowManager,
 };
 
+mod cascade_layout;
 mod commands;
 mod events;
 mod ipc_server;
